@@ -1,0 +1,194 @@
+/* ============================================================
+   SONIC PULSE — cyberpunk theme tokens
+   ============================================================ */
+:root {
+  /* Surface */
+  --bg-base: #0a0a0f;
+  --bg-deep: #050508;
+  --bg-elev-1: rgba(20, 22, 38, 0.55);
+  --bg-elev-2: rgba(28, 30, 50, 0.7);
+  --border-soft: rgba(120, 140, 200, 0.18);
+  --border-glow: rgba(0, 240, 255, 0.35);
+
+  /* Neon palette */
+  --neon-cyan: #00f0ff;
+  --neon-magenta: #ff00aa;
+  --neon-lime: #39ff14;
+  --neon-violet: #9d4dff;
+  --neon-amber: #ffb800;
+
+  /* Text */
+  --text-primary: #e7ecff;
+  --text-muted: #8a93b8;
+  --text-faint: #4a527a;
+
+  /* Shadows / glows */
+  --glow-cyan: 0 0 18px rgba(0, 240, 255, 0.55), 0 0 36px rgba(0, 240, 255, 0.25);
+  --glow-magenta: 0 0 18px rgba(255, 0, 170, 0.55), 0 0 36px rgba(255, 0, 170, 0.25);
+  --glow-lime: 0 0 18px rgba(57, 255, 20, 0.55), 0 0 36px rgba(57, 255, 20, 0.2);
+
+  /* Type */
+  --font-display: 'Orbitron', 'Audiowide', 'Trebuchet MS', sans-serif;
+  --font-mono: 'Space Mono', 'JetBrains Mono', 'Consolas', monospace;
+
+  /* Layout */
+  --radius-lg: 16px;
+  --radius-md: 10px;
+  --radius-sm: 6px;
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --gap-5: 24px;
+  --gap-6: 32px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+/* ---------- Reset ---------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  background-color: var(--bg-deep);
+  background-image:
+    radial-gradient(circle at 18% 22%, rgba(0, 240, 255, 0.16), transparent 45%),
+    radial-gradient(circle at 82% 78%, rgba(255, 0, 170, 0.18), transparent 50%),
+    radial-gradient(circle at 50% 50%, rgba(157, 77, 255, 0.08), transparent 60%),
+    linear-gradient(180deg, var(--bg-base) 0%, var(--bg-deep) 100%);
+  background-attachment: fixed;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  color: inherit;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  background: linear-gradient(90deg, var(--neon-cyan), var(--neon-magenta));
+  border-radius: 999px;
+  box-shadow: 0 0 10px rgba(0, 240, 255, 0.4);
+}
+
+input[type='range']::-moz-range-track {
+  height: 4px;
+  background: linear-gradient(90deg, var(--neon-cyan), var(--neon-magenta));
+  border-radius: 999px;
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bg-base);
+  border: 2px solid var(--neon-cyan);
+  box-shadow: 0 0 10px rgba(0, 240, 255, 0.8);
+  margin-top: -7px;
+  cursor: pointer;
+  transition: transform 0.15s var(--ease-out);
+}
+
+input[type='range']::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type='range']::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bg-base);
+  border: 2px solid var(--neon-cyan);
+  box-shadow: 0 0 10px rgba(0, 240, 255, 0.8);
+  cursor: pointer;
+}
+
+input[type='file'] {
+  display: none;
+}
+
+::selection {
+  background: rgba(0, 240, 255, 0.35);
+  color: #fff;
+}
+
+/* ---------- Utility classes ---------- */
+.glass {
+  background: var(--bg-elev-1);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+}
+
+.mono-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.scanline-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 100;
+  background: repeating-linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.02) 0px,
+    rgba(255, 255, 255, 0.02) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  mix-blend-mode: overlay;
+  opacity: 0.5;
+}
+
+/* ---------- Entry animation ---------- */
+@keyframes pulse-hud {
+  0%, 100% { opacity: 0.6; }
+  50% { opacity: 1; }
+}
+
+@keyframes spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

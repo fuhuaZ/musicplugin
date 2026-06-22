@@ -1,0 +1,24 @@
+{
+  "name": "sonic-pulse",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Cyberpunk-styled real-time audio visualizer powered by Web Audio API and Vue 3.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "type-check": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "^0.184.0",
+    "vue": "^3.4.38"
+  },
+  "devDependencies": {
+    "@types/three": "^0.184.1",
+    "@vitejs/plugin-vue": "^5.1.3",
+    "typescript": "^5.5.4",
+    "vite": "^5.4.6",
+    "vue-tsc": "^2.1.6"
+  }
+}
