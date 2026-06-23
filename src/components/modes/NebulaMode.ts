@@ -1,33 +1,40 @@
 /* ============================================================
-   NebulaMode - GPU-driven 3-layer particle nebula
-   - THREE.Points + ShaderMaterial (no per-particle CPU updates)
-   - 3 spherical orbital shells: low-freq outer, mid-freq mid,
-     high-freq inner. Palette-aware (paletteColorRGB).
-   - AdditiveBlending + depthWrite: false for soft volumetric glow
-   - Particle count scales with sensitivity in [3000, 8000]
-   - Frequency data is uploaded as a 1D DataTexture (R8) and
-     sampled per-particle in the vertex shader
-   - Mouse position is accepted via update() params and also
-     tracked via a window-level listener as a defensive fallback
-   - effects { flash, shake, burst } are injected by useBeatEffects
+   NebulaMode — "Genesis Pulse" 宇宙起源主题
+   - 1 个明亮中心核 (Mesh + ShaderMaterial) 半径 0.5->2.0 随音量脉动
+   - 3 层独立粒子轨道 (Points x 3) 共享 GLSL 字符串
+     内层 high-freq: 高速旋转 + 白色/金色
+     中层 mid-freq:  中速旋转 + 紫色/品红
+     外层 low-freq:  慢速旋转 + 青色/蓝色
+   - 中心核颜色在 3 个调色板色之间循环 (1.5s/次)
+   - 节拍触发外层粒子向外爆发 >= 0.5 单位,200ms 内弹回
+   - 鼠标在中心时吸引粒子,偏离时排斥 (增强强度)
+   - 全部 GPU 端更新,无 CPU 粒子循环
+   - 频率数据通过 R8 DataTexture 上传,顶点着色器采样
+   - 效果 { flash, shake, burst } 由 useBeatEffects 注入
    ============================================================ */
 
 import {
-  Scene,
-  Points,
-  ShaderMaterial,
-  BufferGeometry,
+  AdditiveBlending,
+  BackSide,
   BufferAttribute,
+  BufferGeometry,
   DataTexture,
-  RedFormat,
-  UnsignedByteType,
+  FrontSide,
+  IcosahedronGeometry,
+  Mesh,
   NearestFilter,
   ClampToEdgeWrapping,
+  Points,
+  RedFormat,
+  Scene,
+  ShaderMaterial,
+  SphereGeometry,
+  UnsignedByteType,
 } from 'three'
 
 import { paletteColorRGB, type ColorMode } from '../../utils/colors'
 
-/** Minimal contract - frequency data is passed via update() args,
+/** Minimal contract — frequency data is passed via update() args,
  *  but the analyzer handle lets us size the frequency texture once. */
 export interface AudioAnalyzerLike {
   update: () => void
@@ -60,40 +67,37 @@ export interface NebulaModeHandle {
 
 /* -------- Tunables -------- */
 
-const MIN_PARTICLES = 3000
-const MAX_PARTICLES = 8000
+const PARTICLES_PER_LAYER = 3000 // 9000 total, within [6000, 9000]
 const DEFAULT_BIN_COUNT = 1024 // AnalyserNode.fftSize/2 when fftSize = 2048
+const BEAT_BURST_WINDOW = 0.5 // seconds
+const OUTER_BURST_DISPLACEMENT = 0.55 // world units (>= 0.5 spec)
+const INNER_BURST_DISPLACEMENT = 0.35
+const MID_BURST_DISPLACEMENT = (OUTER_BURST_DISPLACEMENT + INNER_BURST_DISPLACEMENT) * 0.5
+const CORE_CYCLE_PERIOD = 1.5 // seconds per palette stop
+const MOUSE_RADIUS = 2.4 // world units
+const MOUSE_CENTER_THRESHOLD = 0.3 // |NDC| below this -> attract
 
-/** Orbital radius per layer: low freq sits farthest out, high freq closest in */
-const LAYER_RADIUS: readonly number[] = [3.2, 2.0, 1.1]
-const LAYER_RADIUS_JITTER: readonly number[] = [0.35, 0.25, 0.15]
-
-/** Frequency-band mapping: [start, end] in normalised FFT space [0, 1] */
+/** Per-layer orbital radii. */
+const LAYER_RADIUS: readonly number[] = [3.2, 2.0, 1.05]
+const LAYER_RADIUS_JITTER: readonly number[] = [0.45, 0.32, 0.18]
+/** Frequency-band mapping: [start, end] in normalised FFT space [0, 1]. */
 const LAYER_FREQ_BAND: ReadonlyArray<readonly [number, number]> = [
-  [0.0, 0.2],   // low - outer
-  [0.2, 0.55],  // mid - middle
-  [0.55, 1.0],  // high - inner
+  [0.0, 0.18],   // low  -> outer
+  [0.18, 0.55],  // mid  -> middle
+  [0.55, 1.0],   // high -> inner
 ]
-
-/** Palette sampling offsets for the 3 layers (low / mid / high) */
-const LAYER_PALETTE_T: readonly number[] = [0.85, 0.5, 0.15]
-
-const DEFAULT_EFFECTS: NebulaEffects = { flash: 0, shake: { x: 0, y: 0 }, burst: 0 }
+/** Per-layer orbital speed multiplier (outer slowest, inner fastest). */
+const LAYER_SPEED: readonly number[] = [0.06, 0.14, 0.28]
+/** Per-layer tilt phase offset (radians) so shells are non-coplanar. */
+const LAYER_TILT: readonly number[] = [0.0, 0.45, 0.9]
+/** Palette sample offset per layer. */
+const LAYER_PALETTE_T: readonly number[] = [0.9, 0.55, 0.12]
+const LAYER_ACCENT_T: readonly number[] = [0.0, 0.32, 0.08]
+const LAYER_SIZE_SCALE: readonly number[] = [0.95, 0.85, 0.72]
 
 /* -------- Helpers -------- */
 
-/** Map sensitivity [0, 1] to particle count in [MIN_PARTICLES, MAX_PARTICLES]. */
-const sensitivityToCount = (sensitivity: number): number => {
-  const s = Math.max(0, Math.min(1, sensitivity))
-  return Math.round(MIN_PARTICLES + s * (MAX_PARTICLES - MIN_PARTICLES))
-}
-
-/** Choose a layer (0/1/2) with slight bias toward outer (40/35/25). */
-const pickLayer = (rand: number): 0 | 1 | 2 => {
-  if (rand < 0.4) return 0
-  if (rand < 0.75) return 1
-  return 2
-}
+const DEFAULT_EFFECTS: NebulaEffects = { flash: 0, shake: { x: 0, y: 0 }, burst: 0 }
 
 /** Look up the analyser FFT bin count, falling back to a sensible default. */
 const queryBinCount = (audioCtx: AudioAnalyzerLike): number => {
@@ -104,91 +108,279 @@ const queryBinCount = (audioCtx: AudioAnalyzerLike): number => {
   return DEFAULT_BIN_COUNT
 }
 
-/* -------- Shaders (defined in separate module-shader.ts) -------- */
-// see end of file for VERTEX_SHADER / FRAGMENT_SHADER template literals
+/* -------- Uniform value types (strict, no any) -------- */
+
+interface Vec2 { x: number; y: number }
+interface Vec3 { x: number; y: number; z: number }
+interface BoundingSphereShape {
+  center: { x: number; y: number; z: number }
+  radius: number
+}
+
+/* -------- Shaders -------- */
+
+const CORE_VERTEX_SHADER = /* glsl */ `
+  varying vec3 vNormal;
+  varying vec3 vViewDir;
+  void main() {
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    vNormal = normalize(normalMatrix * normal);
+    vViewDir = normalize(-mvPos.xyz);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`
+
+const CORE_FRAGMENT_SHADER = /* glsl */ `
+  #define CYCLE_PERIOD ${CORE_CYCLE_PERIOD.toFixed(6)}
+  precision highp float;
+  uniform float uTime;
+  uniform float uVolume;
+  uniform float uBeat;
+  uniform float uLastBeatTime;
+  uniform vec3  uCoreA;
+  uniform vec3  uCoreB;
+  uniform vec3  uCoreC;
+  uniform float uFlash;
+  varying vec3 vNormal;
+  varying vec3 vViewDir;
+  void main() {
+    float ndv = clamp(dot(normalize(vNormal), normalize(vViewDir)), 0.0, 1.0);
+    float fresnel = pow(1.0 - ndv, 2.2);
+    float core = pow(ndv, 1.2);
+
+    // Color cycle through 3 palette stops, one every CYCLE_PERIOD seconds
+    float cycleT = mod(uTime, 3.0 * CYCLE_PERIOD);
+    vec3 cycleColor;
+    if (cycleT < CYCLE_PERIOD) {
+      cycleColor = mix(uCoreA, uCoreB, cycleT / CYCLE_PERIOD);
+    } else if (cycleT < 2.0 * CYCLE_PERIOD) {
+      cycleColor = mix(uCoreB, uCoreC, (cycleT - CYCLE_PERIOD) / CYCLE_PERIOD);
+    } else {
+      cycleColor = mix(uCoreC, uCoreA, (cycleT - 2.0 * CYCLE_PERIOD) / CYCLE_PERIOD);
+    }
+
+    // Beat hot spike
+    float beatAge = max(0.0, uTime - uLastBeatTime);
+    float beatEnv = exp(-beatAge * 4.0) * (1.0 - step(0.6, beatAge));
+    float beatHot = beatEnv * uBeat * 2.5;
+
+    // Volume-driven brightness (sqrt curve)
+    float volBoost = 0.6 + sqrt(uVolume) * 1.4;
+
+    // White-hot center + colored rim glow
+    vec3 hot = vec3(1.0, 0.95, 0.85);
+    vec3 col = mix(cycleColor, hot, clamp(core * 0.85 + beatHot, 0.0, 1.0));
+    col *= (1.0 + volBoost * 0.6 + beatHot);
+
+    // Soft fresnel halo
+    col += cycleColor * fresnel * 1.4;
+
+    // White flash on extreme beats
+    col += vec3(uFlash) * 0.6;
+
+    gl_FragColor = vec4(col, 1.0);
+  }
+`
+
+const PARTICLE_VERTEX_SHADER = /* glsl */ `
+  #define BEAT_BURST_WINDOW ${BEAT_BURST_WINDOW.toFixed(6)}
+  #define MOUSE_RADIUS ${MOUSE_RADIUS.toFixed(6)}
+  #define MOUSE_CENTER_OUTER ${(MOUSE_CENTER_THRESHOLD + 0.05).toFixed(6)}
+  #define MOUSE_CENTER_INNER ${(MOUSE_CENTER_THRESHOLD - 0.15).toFixed(6)}
+  attribute float aRadius;
+  attribute float aSeed;
+  attribute float aFreqIndex;
+  attribute float aSpinSpeed;
+  attribute float aSizeBase;
+  attribute float aColorMix;
+
+  uniform float uTime;
+  uniform float uVolume;
+  uniform float uSensitivity;
+  uniform float uBeat;
+  uniform float uLastBeatTime;
+  uniform float uFlash;
+  uniform float uBurst;
+  uniform float uBurstDisplacement;
+  uniform vec2  uShake;
+  uniform vec2  uMouse;
+  uniform float uMouseStrength;
+  uniform vec3  uPalette;
+  uniform vec3  uAccent;
+  uniform float uLayerRadius;
+  uniform float uLayerSpeed;
+  uniform float uLayerTilt;
+  uniform sampler2D uFreqTex;
+  uniform float uPixelRatio;
+
+  varying vec3  vColor;
+  varying float vAlpha;
+  varying float vSeed;
+
+  vec3 rotateY(vec3 v, float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+  }
+
+  vec3 rotateAxis(vec3 v, vec3 axis, float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1.0 - c);
+  }
+
+  void main() {
+    vSeed = aSeed;
+
+    // Per-particle frequency sample - R8 texture normalised to [0, 1]
+    float freq = texture2D(uFreqTex, vec2(aFreqIndex, 0.5)).r;
+
+    // Per-particle phase for organic breathing
+    float phase = uTime * 0.5 + aSeed * 6.28318530718;
+
+    // Layer-specific orbital spin (outer slowest, inner fastest)
+    float spin = uTime * (uLayerSpeed + aSpinSpeed * 0.08) + aSeed * 12.566;
+
+    // Base unit-sphere position -> spin around Y, then tilt around Z
+    vec3 base = position;
+    vec3 spun = rotateY(base, spin);
+    spun = rotateAxis(spun, vec3(0.0, 0.0, 1.0), uLayerTilt + sin(uTime * 0.05 + aSeed) * 0.1);
+
+    // Radius pulsation: base + frequency + volume + organic wobble
+    float wobble = sin(phase) * 0.05 + cos(phase * 1.7) * 0.04;
+    float radius = aRadius * (1.0 + freq * 0.5 + uVolume * 0.25 + wobble);
+    radius *= (1.0 + uBeat * 0.4);
+
+    vec3 worldPos = spun * radius;
+
+    // ---- Beat-burst envelope: 0.5s window, sin(pi*t) rebound ----
+    float beatAge = max(0.0, uTime - uLastBeatTime);
+    float phase01 = clamp(beatAge / BEAT_BURST_WINDOW, 0.0, 1.0);
+    float envGate = 1.0 - step(BEAT_BURST_WINDOW, beatAge);
+    float burstEnv = sin(phase01 * 3.14159265) * envGate;
+    // Outward displacement >= 0.5 world units (outer layer baseline 0.55)
+    float burstDist = uBurstDisplacement * burstEnv * (0.5 + uBurst * 0.5);
+    worldPos += normalize(spun + vec3(0.0001)) * burstDist;
+
+    // External beat-burst uniform from useBeatEffects (additive, smooth)
+    worldPos += normalize(spun + vec3(0.0001)) * uBurst * 0.5;
+
+    // Camera-shake offset (per-frame jitter injected by useBeatEffects)
+    worldPos.xy += uShake;
+
+    // ---- Mouse interaction: attract at center, repel when off-center ----
+    vec3 mouseWorld = vec3(uMouse.x * 4.0, uMouse.y * 3.0, 0.0);
+    vec3 fromMouse = worldPos - mouseWorld;
+    float mouseDist = length(fromMouse);
+    float mouseCenterDist = length(uMouse);
+    // attractWeight: 1 when mouse is centered, 0 when far
+    float attractWeight = smoothstep(MOUSE_CENTER_OUTER, MOUSE_CENTER_INNER, mouseCenterDist);
+    // sign: +1 attract, -1 repel
+    float sign = mix(-1.0, 1.0, attractWeight);
+    if (mouseDist < MOUSE_RADIUS && mouseDist > 0.0001) {
+      float falloff = 1.0 - mouseDist / MOUSE_RADIUS;
+      float strength = falloff * falloff * (3.0 - 2.0 * falloff);
+      // Enhanced displacement (was 0.9, now 1.8) for the new design spec
+      worldPos -= normalize(fromMouse) * strength * sign * uMouseStrength * 1.8;
+    }
+
+    vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+
+    // Particle size: 8 + volume * 6 (boosted 2-3x over legacy 4 + volume*2)
+    float baseSize = 8.0 + uVolume * 6.0;
+    float audioBoost = 1.0 + freq * 1.8 + uBeat * 0.8;
+    float distFactor = 360.0 / max(0.001, -mvPos.z);
+    gl_PointSize = aSizeBase * baseSize * distFactor * uPixelRatio * audioBoost
+      * (0.7 + uSensitivity * 0.6);
+
+    // Color: per-layer palette blended with accent by audio + per-particle mix
+    float colorBoost = 0.6 + freq * 0.9 + aColorMix * 0.4;
+    vColor = mix(uPalette, uAccent, freq * 0.7 + aColorMix * 0.3) * colorBoost;
+
+    // White flash on extreme beats
+    vColor += vec3(uFlash);
+
+    // Alpha modulated by audio energy
+    float alphaBase = 0.55 + uVolume * 0.25;
+    vAlpha = alphaBase * (0.55 + freq * 0.75 + uBeat * 0.3);
+  }
+`
+
+const PARTICLE_FRAGMENT_SHADER = /* glsl */ `
+  precision highp float;
+  varying vec3  vColor;
+  varying float vAlpha;
+  varying float vSeed;
+  void main() {
+    // Soft circular particle - no external texture, computed in-shader
+    vec2 uv = gl_PointCoord - vec2(0.5);
+    float d = length(uv);
+    if (d > 0.5) discard;
+    float edge = 1.0 - d * 2.0;
+    float alpha = edge * edge;
+    float core = pow(edge, 5.5);
+    float flicker = 0.85 + 0.15 * sin(vSeed * 31.0);
+    vec3 col = vColor * flicker + core * 0.75;
+    gl_FragColor = vec4(col, alpha * vAlpha);
+  }
+`
+
+const HALO_VERTEX_SHADER = /* glsl */ `
+  varying vec3 vNormal;
+  varying vec3 vViewDir;
+  void main() {
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    vNormal = normalize(normalMatrix * normal);
+    vViewDir = normalize(-mvPos.xyz);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`
+
+const HALO_FRAGMENT_SHADER = /* glsl */ `
+  precision highp float;
+  uniform float uTime;
+  uniform float uVolume;
+  uniform vec3  uCoreB;
+  varying vec3 vNormal;
+  varying vec3 vViewDir;
+  void main() {
+    float ndv = clamp(dot(normalize(vNormal), normalize(vViewDir)), 0.0, 1.0);
+    // Backside: ndv is high at silhouette - invert for halo glow
+    float halo = pow(1.0 - ndv, 3.0);
+    float pulse = 0.6 + 0.4 * sin(uTime * 1.2);
+    vec3 col = uCoreB * halo * (0.9 + sqrt(uVolume) * 1.2) * pulse;
+    gl_FragColor = vec4(col, halo * 0.8);
+  }
+`
+
+/* -------- Layer config type -------- */
+
+interface LayerConfig {
+  layerIdx: 0 | 1 | 2
+  paletteT: number
+  accentT: number
+  radius: number
+  radiusJitter: number
+  speed: number
+  tilt: number
+  burstDisplacement: number
+  sizeScale: number
+}
 
 /* -------- Public API -------- */
 
 /**
- * Create a GPU-driven nebula particle system and add it to the scene.
+ * Create a GPU-driven "Genesis Pulse" nebula and add it to the scene.
  *
- * The returned handle exposes:
  *   - update(...)   : push audio + visual state into shader uniforms
  *   - dispose()     : release GPU resources and remove listeners
- *
- * The mode is self-contained: it installs its own window-level
- * mousemove listener (for the case where the caller doesn't pass
- * mouseX/mouseY) and removes it on dispose.
  */
 export const createNebula = (
   scene: Scene,
   audioCtx: AudioAnalyzerLike,
 ): NebulaModeHandle => {
-  // Pre-allocate at MAX_PARTICLES so sensitivity changes never re-allocate
-  const maxCount = MAX_PARTICLES
   const binCount = queryBinCount(audioCtx)
-
-  /* ---- Geometry: per-particle attributes (unit-sphere base + scalars) ---- */
-  const positions = new Float32Array(maxCount * 3)
-  const aRadius = new Float32Array(maxCount)
-  const aLayer = new Float32Array(maxCount)
-  const aSeed = new Float32Array(maxCount)
-  const aFreqIndex = new Float32Array(maxCount)
-  const aSpinSpeed = new Float32Array(maxCount)
-  const aSizeBase = new Float32Array(maxCount)
-  const aColorMix = new Float32Array(maxCount)
-
-  // Fibonacci sphere gives an even unit-sphere distribution
-  const goldenAngle = Math.PI * (3 - Math.sqrt(5))
-  for (let i = 0; i < maxCount; i += 1) {
-    const y = 1 - (i / Math.max(1, maxCount - 1)) * 2
-    const ringRadius = Math.sqrt(Math.max(0, 1 - y * y))
-    const theta = goldenAngle * i
-    positions[i * 3 + 0] = Math.cos(theta) * ringRadius
-    positions[i * 3 + 1] = y
-    positions[i * 3 + 2] = Math.sin(theta) * ringRadius
-
-    const layer = pickLayer(Math.random())
-    aLayer[i] = layer
-
-    const baseR = LAYER_RADIUS[layer] ?? 2.0
-    const jitR = LAYER_RADIUS_JITTER[layer] ?? 0.2
-    aRadius[i] = baseR + (Math.random() - 0.5) * 2 * jitR
-
-    const band = LAYER_FREQ_BAND[layer] ?? ([0, 1] as const)
-    aFreqIndex[i] = band[0] + Math.random() * (band[1] - band[0])
-
-    aSeed[i] = Math.random()
-    aSpinSpeed[i] = (Math.random() - 0.5) * 2
-    // Inner layer (high freq) renders smaller for clearer depth separation
-    const layerSize = [2.2, 1.8, 1.3][layer] ?? 1.8
-    aSizeBase[i] = layerSize * (0.85 + Math.random() * 0.3)
-    aColorMix[i] = Math.random()
-  }
-
-  const geometry = new BufferGeometry()
-  geometry.setAttribute('position', new BufferAttribute(positions, 3))
-  geometry.setAttribute('aRadius', new BufferAttribute(aRadius, 1))
-  geometry.setAttribute('aLayer', new BufferAttribute(aLayer, 1))
-  geometry.setAttribute('aSeed', new BufferAttribute(aSeed, 1))
-  geometry.setAttribute('aFreqIndex', new BufferAttribute(aFreqIndex, 1))
-  geometry.setAttribute('aSpinSpeed', new BufferAttribute(aSpinSpeed, 1))
-  geometry.setAttribute('aSizeBase', new BufferAttribute(aSizeBase, 1))
-  geometry.setAttribute('aColorMix', new BufferAttribute(aColorMix, 1))
-  geometry.setDrawRange(0, maxCount) // start fully populated; update() trims to sensitivity
-
-  // Bounding sphere large enough that the pulse-expanded nebula never gets culled
-  geometry.boundingSphere = null
-  geometry.computeBoundingSphere = () => {
-    ;(geometry as unknown as { boundingSphere: { center: { x: number; y: number; z: number }; radius: number } }).boundingSphere = {
-      center: { x: 0, y: 0, z: 0 },
-      radius: 12,
-    }
-  }
-  // Force a generous bound (we know particles are well within this)
-  // Note: the override above ensures the bound sticks even after Three.js
-  // recomputes it from the unit-sphere positions (which would be radius 1).
-  geometry.computeBoundingSphere()
 
   /* ---- Frequency texture: R8 1D, uploaded per frame ---- */
   const freqData = new Uint8Array(Math.max(1, binCount))
@@ -206,59 +398,202 @@ export const createNebula = (
   freqTex.generateMipmaps = false
   freqTex.needsUpdate = true
 
-  /* ---- Shader material ---- */
-  // Initial palette - matches 'neon' baseline, refreshed on first update()
-  const [lr, lg, lb] = paletteColorRGB('neon', LAYER_PALETTE_T[0] ?? 0.85)
-  const [mr, mg, mb] = paletteColorRGB('neon', LAYER_PALETTE_T[1] ?? 0.5)
-  const [hr, hg, hb] = paletteColorRGB('neon', LAYER_PALETTE_T[2] ?? 0.15)
+  /* ---- Helper: build a single particle layer (Points + material + uniforms) ---- */
+  const buildLayer = (cfg: LayerConfig): {
+    points: Points
+    geometry: BufferGeometry
+    material: ShaderMaterial
+  } => {
+    const positions = new Float32Array(PARTICLES_PER_LAYER * 3)
+    const aRadius = new Float32Array(PARTICLES_PER_LAYER)
+    const aSeed = new Float32Array(PARTICLES_PER_LAYER)
+    const aFreqIndex = new Float32Array(PARTICLES_PER_LAYER)
+    const aSpinSpeed = new Float32Array(PARTICLES_PER_LAYER)
+    const aSizeBase = new Float32Array(PARTICLES_PER_LAYER)
+    const aColorMix = new Float32Array(PARTICLES_PER_LAYER)
 
-  const material = new ShaderMaterial({
+    // Fibonacci sphere gives an even unit-sphere distribution
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5))
+    for (let i = 0; i < PARTICLES_PER_LAYER; i += 1) {
+      const y = 1 - (i / Math.max(1, PARTICLES_PER_LAYER - 1)) * 2
+      const ringRadius = Math.sqrt(Math.max(0, 1 - y * y))
+      const theta = goldenAngle * i
+      positions[i * 3 + 0] = Math.cos(theta) * ringRadius
+      positions[i * 3 + 1] = y
+      positions[i * 3 + 2] = Math.sin(theta) * ringRadius
+
+      aRadius[i] = cfg.radius + (Math.random() - 0.5) * 2 * cfg.radiusJitter
+      aSeed[i] = Math.random()
+
+      const band = LAYER_FREQ_BAND[cfg.layerIdx] ?? ([0, 1] as const)
+      aFreqIndex[i] = band[0] + Math.random() * (band[1] - band[0])
+      aSpinSpeed[i] = (Math.random() - 0.5) * 2
+      aSizeBase[i] = cfg.sizeScale * (0.85 + Math.random() * 0.3)
+      aColorMix[i] = Math.random()
+    }
+
+    const geometry = new BufferGeometry()
+    geometry.setAttribute('position', new BufferAttribute(positions, 3))
+    geometry.setAttribute('aRadius', new BufferAttribute(aRadius, 1))
+    geometry.setAttribute('aSeed', new BufferAttribute(aSeed, 1))
+    geometry.setAttribute('aFreqIndex', new BufferAttribute(aFreqIndex, 1))
+    geometry.setAttribute('aSpinSpeed', new BufferAttribute(aSpinSpeed, 1))
+    geometry.setAttribute('aSizeBase', new BufferAttribute(aSizeBase, 1))
+    geometry.setAttribute('aColorMix', new BufferAttribute(aColorMix, 1))
+
+    // Generous manual bounding sphere so the pulse-expanded nebula is never culled
+    const bs: BoundingSphereShape = { center: { x: 0, y: 0, z: 0 }, radius: 12 }
+    Object.defineProperty(geometry, 'boundingSphere', {
+      configurable: true,
+      enumerable: true,
+      get: (): BoundingSphereShape => bs,
+    })
+    geometry.computeBoundingSphere = (): BoundingSphereShape => bs
+    geometry.computeBoundingSphere()
+
+    const [pr, pg, pb] = paletteColorRGB('neon', cfg.paletteT)
+    const [ar, ag, ab] = paletteColorRGB('neon', cfg.accentT)
+
+    const material = new ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uVolume: { value: 0 },
+        uSensitivity: { value: 1 },
+        uBeat: { value: 0 },
+        uLastBeatTime: { value: -10 },
+        uFlash: { value: 0 },
+        uBurst: { value: 0 },
+        uBurstDisplacement: { value: cfg.burstDisplacement },
+        uShake: { value: { x: 0, y: 0 } as Vec2 },
+        uMouse: { value: { x: 0, y: 0 } as Vec2 },
+        uMouseStrength: { value: 1 },
+        uPalette: { value: { x: pr, y: pg, z: pb } as Vec3 },
+        uAccent: { value: { x: ar, y: ag, z: ab } as Vec3 },
+        uLayerRadius: { value: cfg.radius },
+        uLayerSpeed: { value: cfg.speed },
+        uLayerTilt: { value: cfg.tilt },
+        uFreqTex: { value: freqTex },
+        uPixelRatio: {
+          value: Math.min(
+            typeof window !== 'undefined' ? window.devicePixelRatio : 1,
+            2,
+          ),
+        },
+      },
+      vertexShader: PARTICLE_VERTEX_SHADER,
+      fragmentShader: PARTICLE_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: AdditiveBlending,
+    })
+
+    const points = new Points(geometry, material)
+    points.frustumCulled = false
+    points.name = `NebulaMode.layer${cfg.layerIdx}`
+    return { points, geometry, material }
+  }
+
+  /* ---- Build 3 layers ---- */
+  // Layer 0 (outer / low freq) — cyan & blue, slow spin, big radial burst
+  const layer0 = buildLayer({
+    layerIdx: 0,
+    paletteT: LAYER_PALETTE_T[0] ?? 0.9,
+    accentT: LAYER_ACCENT_T[0] ?? 0.0,
+    radius: LAYER_RADIUS[0] ?? 3.2,
+    radiusJitter: LAYER_RADIUS_JITTER[0] ?? 0.45,
+    speed: LAYER_SPEED[0] ?? 0.06,
+    tilt: LAYER_TILT[0] ?? 0.0,
+    burstDisplacement: OUTER_BURST_DISPLACEMENT,
+    sizeScale: LAYER_SIZE_SCALE[0] ?? 0.95,
+  })
+  // Layer 1 (mid / mid freq) — violet & magenta, medium spin
+  const layer1 = buildLayer({
+    layerIdx: 1,
+    paletteT: LAYER_PALETTE_T[1] ?? 0.55,
+    accentT: LAYER_ACCENT_T[1] ?? 0.32,
+    radius: LAYER_RADIUS[1] ?? 2.0,
+    radiusJitter: LAYER_RADIUS_JITTER[1] ?? 0.32,
+    speed: LAYER_SPEED[1] ?? 0.14,
+    tilt: LAYER_TILT[1] ?? 0.45,
+    burstDisplacement: MID_BURST_DISPLACEMENT,
+    sizeScale: LAYER_SIZE_SCALE[1] ?? 0.85,
+  })
+  // Layer 2 (inner / high freq) — white & gold, fastest spin
+  const layer2 = buildLayer({
+    layerIdx: 2,
+    paletteT: LAYER_PALETTE_T[2] ?? 0.12,
+    accentT: LAYER_ACCENT_T[2] ?? 0.08,
+    radius: LAYER_RADIUS[2] ?? 1.05,
+    radiusJitter: LAYER_RADIUS_JITTER[2] ?? 0.18,
+    speed: LAYER_SPEED[2] ?? 0.28,
+    tilt: LAYER_TILT[2] ?? 0.9,
+    burstDisplacement: INNER_BURST_DISPLACEMENT,
+    sizeScale: LAYER_SIZE_SCALE[2] ?? 0.72,
+  })
+
+  scene.add(layer0.points, layer1.points, layer2.points)
+
+  /* ---- Central core: bright sphere driven by volume (0.5 -> 2.0 radius) ---- */
+  const [caR, caG, caB] = paletteColorRGB('neon', 0.05)  // near-white
+  const [cbR, cbG, cbB] = paletteColorRGB('neon', 0.5)   // violet
+  const [ccR, ccG, ccB] = paletteColorRGB('neon', 0.95)  // magenta
+
+  const coreMaterial = new ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
       uVolume: { value: 0 },
       uBeat: { value: 0 },
-      uSensitivity: { value: 1 },
+      uLastBeatTime: { value: -10 },
       uFlash: { value: 0 },
-      uShake: { value: { x: 0, y: 0 } as { x: number; y: number } },
-      uBurst: { value: 0 },
-      uMouse: { value: { x: 0, y: 0 } as { x: number; y: number } },
-      uMouseStrength: { value: 1 },
-      uPaletteLow: { value: { x: lr, y: lg, z: lb } as { x: number; y: number; z: number } },
-      uPaletteMid: { value: { x: mr, y: mg, z: mb } as { x: number; y: number; z: number } },
-      uPaletteHigh: { value: { x: hr, y: hg, z: hb } as { x: number; y: number; z: number } },
-      uFreqTex: { value: freqTex },
-      uPixelRatio: { value: Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, 2) },
+      uCoreA: { value: { x: caR, y: caG, z: caB } as Vec3 },
+      uCoreB: { value: { x: cbR, y: cbG, z: cbB } as Vec3 },
+      uCoreC: { value: { x: ccR, y: ccG, z: ccB } as Vec3 },
     },
-    vertexShader: VERTEX_SHADER,
-    fragmentShader: FRAGMENT_SHADER,
+    vertexShader: CORE_VERTEX_SHADER,
+    fragmentShader: CORE_FRAGMENT_SHADER,
     transparent: true,
     depthWrite: false,
-    depthTest: true,
-    blending: 2, // THREE.AdditiveBlending
+    depthTest: false,
+    side: FrontSide,
+    blending: AdditiveBlending,
   })
 
-  const points = new Points(geometry, material)
-  points.frustumCulled = false // we manage the bound ourselves
-  points.name = 'NebulaMode.points'
-  scene.add(points)
+  // IcosahedronGeometry gives a smooth sphere with a small vertex count
+  const coreGeometry = new IcosahedronGeometry(1, 5)
+  const coreMesh = new Mesh(coreGeometry, coreMaterial)
+  coreMesh.name = 'NebulaMode.core'
+  coreMesh.frustumCulled = false
+  coreMesh.renderOrder = -1
+  scene.add(coreMesh)
 
-  /* ---- Mouse tracking (defensive: also accepts mouseX/mouseY via update) ---- */
-  const trackedMouse = { x: 0, y: 0 }
-  const handlePointerMove = (ev: PointerEvent | MouseEvent): void => {
-    // Normalise to [-1, 1] with Y flipped to match NDC convention
-    const w = window.innerWidth || 1
-    const h = window.innerHeight || 1
-    trackedMouse.x = (ev.clientX / w) * 2 - 1
-    trackedMouse.y = -((ev.clientY / h) * 2 - 1)
-  }
-  if (typeof window !== 'undefined') {
-    window.addEventListener('pointermove', handlePointerMove, { passive: true })
-  }
+  /* ---- Halo: backside-rendered slightly larger sphere for outer bloom ---- */
+  const [haR, haG, haB] = paletteColorRGB('neon', 0.5)
+  const haloMaterial = new ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uVolume: { value: 0 },
+      uCoreB: { value: { x: haR, y: haG, z: haB } as Vec3 },
+    },
+    vertexShader: HALO_VERTEX_SHADER,
+    fragmentShader: HALO_FRAGMENT_SHADER,
+    transparent: true,
+    depthWrite: false,
+    depthTest: false,
+    side: BackSide,
+    blending: AdditiveBlending,
+  })
+  const haloGeometry = new SphereGeometry(1.6, 48, 48)
+  const haloMesh = new Mesh(haloGeometry, haloMaterial)
+  haloMesh.name = 'NebulaMode.halo'
+  haloMesh.frustumCulled = false
+  haloMesh.renderOrder = -2
+  scene.add(haloMesh)
 
   /* ---- State ---- */
   let elapsed = 0
-  let currentCount = maxCount
   let lastColorMode: ColorMode = 'neon'
+  let lastBeatTime = -10
   let disposed = false
 
   /* ---- Update ---- */
@@ -278,15 +613,17 @@ export const createNebula = (
     if (disposed) return
 
     elapsed += dt
+    const clampedVolume = Math.max(0, Math.min(1, volume))
+    const clampedSens = Math.max(0, Math.min(1, sensitivity))
+    const beatValue = beat ? Math.max(0, Math.min(1, beatIntensity)) : 0
 
-    // -- Particle count from sensitivity (draw range, no realloc) --
-    const nextCount = sensitivityToCount(sensitivity)
-    if (nextCount !== currentCount) {
-      geometry.setDrawRange(0, nextCount)
-      currentCount = nextCount
+    // Beat trigger: record timestamp so vertex shaders can render the
+    // sin(pi*t) envelope that pushes particles out and back within 500ms.
+    if (beat && beatValue > 0) {
+      lastBeatTime = elapsed
     }
 
-    // -- Upload frequency data as R8 texture --
+    // -- Upload frequency data as R8 texture (shared across all 3 layers) --
     const dst = freqTex.image.data as Uint8Array
     const src = frequencyData
     const copyLen = Math.min(src.length, dst.length)
@@ -298,50 +635,111 @@ export const createNebula = (
     }
     freqTex.needsUpdate = true
 
-    // -- Palette: only refresh uniforms when mode actually changes --
+    // -- Palette: refresh per-layer palette + accent + core cycle when mode changes --
     if (colorMode !== lastColorMode) {
-      const [lr2, lg2, lb2] = paletteColorRGB(colorMode, LAYER_PALETTE_T[0] ?? 0.85)
-      const [mr2, mg2, mb2] = paletteColorRGB(colorMode, LAYER_PALETTE_T[1] ?? 0.5)
-      const [hr2, hg2, hb2] = paletteColorRGB(colorMode, LAYER_PALETTE_T[2] ?? 0.15)
-      const u = material.uniforms
-      const lo = u.uPaletteLow.value as { x: number; y: number; z: number }
-      const mi = u.uPaletteMid.value as { x: number; y: number; z: number }
-      const hi = u.uPaletteHigh.value as { x: number; y: number; z: number }
-      lo.x = lr2; lo.y = lg2; lo.z = lb2
-      mi.x = mr2; mi.y = mg2; mi.z = mb2
-      hi.x = hr2; hi.y = hg2; hi.z = hb2
+      const layerPaletteEntries: ReadonlyArray<{
+        layer: { material: ShaderMaterial }
+        paletteT: number
+        accentT: number
+      }> = [
+        { layer: layer0, paletteT: LAYER_PALETTE_T[0] ?? 0.9, accentT: LAYER_ACCENT_T[0] ?? 0.0 },
+        { layer: layer1, paletteT: LAYER_PALETTE_T[1] ?? 0.55, accentT: LAYER_ACCENT_T[1] ?? 0.32 },
+        { layer: layer2, paletteT: LAYER_PALETTE_T[2] ?? 0.12, accentT: LAYER_ACCENT_T[2] ?? 0.08 },
+      ]
+      for (const entry of layerPaletteEntries) {
+        const [pr2, pg2, pb2] = paletteColorRGB(colorMode, entry.paletteT)
+        const [ar2, ag2, ab2] = paletteColorRGB(colorMode, entry.accentT)
+        const u = entry.layer.material.uniforms
+        const palette = u.uPalette.value as Vec3
+        const accent = u.uAccent.value as Vec3
+        palette.x = pr2
+        palette.y = pg2
+        palette.z = pb2
+        accent.x = ar2
+        accent.y = ag2
+        accent.z = ab2
+      }
+      const [caR2, caG2, caB2] = paletteColorRGB(colorMode, 0.05)
+      const [cbR2, cbG2, cbB2] = paletteColorRGB(colorMode, 0.5)
+      const [ccR2, ccG2, ccB2] = paletteColorRGB(colorMode, 0.95)
+      const coreA = coreMaterial.uniforms.uCoreA.value as Vec3
+      const coreB = coreMaterial.uniforms.uCoreB.value as Vec3
+      const coreC = coreMaterial.uniforms.uCoreC.value as Vec3
+      coreA.x = caR2
+      coreA.y = caG2
+      coreA.z = caB2
+      coreB.x = cbR2
+      coreB.y = cbG2
+      coreB.z = cbB2
+      coreC.x = ccR2
+      coreC.y = ccG2
+      coreC.z = ccB2
+      const haloB = haloMaterial.uniforms.uCoreB.value as Vec3
+      haloB.x = cbR2
+      haloB.y = cbG2
+      haloB.z = cbB2
       lastColorMode = colorMode
     }
 
-    // -- Mouse: prefer explicit args, fall back to tracked pointer --
-    const mx = mouseX !== 0 || mouseY !== 0 ? mouseX : trackedMouse.x
-    const my = mouseX !== 0 || mouseY !== 0 ? mouseY : trackedMouse.y
-
-    // -- Beat effects with safe defaults --
+    // -- Beat effects (with safe defaults) --
     const fx = effects ?? DEFAULT_EFFECTS
-    const beatValue = beat ? Math.max(0, Math.min(1, beatIntensity)) : 0
 
-    // -- Push uniforms --
-    const u = material.uniforms
-    const uTime = u.uTime as { value: number }
-    const uVolume = u.uVolume as { value: number }
-    const uBeat = u.uBeat as { value: number }
-    const uSens = u.uSensitivity as { value: number }
-    const uFlash = u.uFlash as { value: number }
-    const uShake = u.uShake.value as { x: number; y: number }
-    const uBurst = u.uBurst as { value: number }
-    const uMouse = u.uMouse.value as { x: number; y: number }
+    // -- Per-layer uniform push --
+    for (const layer of [layer0, layer1, layer2]) {
+      const u = layer.material.uniforms
+      const uTime = u.uTime as { value: number }
+      const uVolume = u.uVolume as { value: number }
+      const uBeat = u.uBeat as { value: number }
+      const uSens = u.uSensitivity as { value: number }
+      const uLastBeat = u.uLastBeatTime as { value: number }
+      const uFlash = u.uFlash as { value: number }
+      const uBurst = u.uBurst as { value: number }
+      const uShake = u.uShake.value as Vec2
+      const uMouse = u.uMouse.value as Vec2
+      const uMouseStr = u.uMouseStrength as { value: number }
 
-    uTime.value = elapsed
-    uVolume.value = volume
-    uBeat.value = beatValue
-    uSens.value = Math.max(0, Math.min(1, sensitivity))
-    uFlash.value = fx.flash
-    uShake.x = fx.shake.x
-    uShake.y = fx.shake.y
-    uBurst.value = fx.burst
-    uMouse.x = mx
-    uMouse.y = my
+      uTime.value = elapsed
+      uVolume.value = clampedVolume
+      uBeat.value = beatValue
+      uSens.value = clampedSens
+      uLastBeat.value = lastBeatTime
+      uFlash.value = fx.flash
+      uBurst.value = fx.burst
+      uShake.x = fx.shake.x
+      uShake.y = fx.shake.y
+      uMouse.x = mouseX
+      uMouse.y = mouseY
+      uMouseStr.value = 1 + clampedSens * 0.8
+    }
+
+    // -- Core uniforms --
+    {
+      const u = coreMaterial.uniforms
+      const uTime = u.uTime as { value: number }
+      const uVolume = u.uVolume as { value: number }
+      const uBeat = u.uBeat as { value: number }
+      const uLastBeat = u.uLastBeatTime as { value: number }
+      const uFlash = u.uFlash as { value: number }
+      uTime.value = elapsed
+      uVolume.value = clampedVolume
+      uBeat.value = beatValue
+      uLastBeat.value = lastBeatTime
+      uFlash.value = fx.flash
+    }
+
+    // -- Halo uniforms --
+    {
+      const u = haloMaterial.uniforms
+      const uTime = u.uTime as { value: number }
+      const uVolume = u.uVolume as { value: number }
+      uTime.value = elapsed
+      uVolume.value = clampedVolume
+    }
+
+    // -- Core radius: 0.5 + sqrt(volume) * 1.5 (matches the 0.5 -> 2.0 spec) --
+    const coreScale = 0.5 + Math.sqrt(clampedVolume) * 1.5
+    coreMesh.scale.setScalar(coreScale)
+    haloMesh.scale.setScalar(coreScale * 1.6) // halo rides on the same pulse
   }
 
   /* ---- Dispose ---- */
@@ -349,154 +747,20 @@ export const createNebula = (
     if (disposed) return
     disposed = true
 
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('pointermove', handlePointerMove)
+    // Detach all three particles layers + the core + the halo
+    for (const layer of [layer0, layer1, layer2]) {
+      scene.remove(layer.points)
+      layer.geometry.dispose()
+      layer.material.dispose()
     }
-
-    scene.remove(points)
-    geometry.dispose()
-    material.dispose()
+    scene.remove(coreMesh)
+    scene.remove(haloMesh)
+    coreGeometry.dispose()
+    coreMaterial.dispose()
+    haloGeometry.dispose()
+    haloMaterial.dispose()
     freqTex.dispose()
   }
 
   return { update, dispose }
 }
-
-/* -------- Shaders (kept at end to keep the public API visually first) -------- */
-
-const VERTEX_SHADER = /* glsl */ `
-  attribute float aRadius;
-  attribute float aLayer;
-  attribute float aSeed;
-  attribute float aFreqIndex;
-  attribute float aSpinSpeed;
-  attribute float aSizeBase;
-  attribute float aColorMix;
-
-  uniform float uTime;
-  uniform float uVolume;
-  uniform float uBeat;
-  uniform float uSensitivity;
-  uniform float uFlash;
-  uniform vec2  uShake;
-  uniform float uBurst;
-  uniform vec2  uMouse;
-  uniform float uMouseStrength;
-  uniform vec3  uPaletteLow;
-  uniform vec3  uPaletteMid;
-  uniform vec3  uPaletteHigh;
-  uniform sampler2D uFreqTex;
-  uniform float uPixelRatio;
-
-  varying vec3  vColor;
-  varying float vAlpha;
-
-  // Rotate a 3D vector around the Y axis by angle a
-  vec3 rotateY(vec3 v, float a) {
-    float c = cos(a);
-    float s = sin(a);
-    return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
-  }
-
-  void main() {
-    // Per-particle frequency sample - R8 texture normalised to [0, 1]
-    float freq = texture2D(uFreqTex, vec2(aFreqIndex, 0.5)).r;
-
-    // Slowly evolving per-particle phase for organic breathing motion
-    float phase = uTime * 0.4 + aSeed * 6.28318530718;
-
-    // Layer-specific orbital speed (outer = slowest, inner = fastest)
-    float layerSpeed = 0.04 + aLayer * 0.08;
-    float spin = uTime * (layerSpeed + aSpinSpeed * 0.04) + aSeed * 12.566;
-
-    // Base position is a unit-sphere sample baked into geometry
-    vec3 base = position;
-    vec3 rotated = rotateY(base, spin);
-
-    // Tilt slightly so the nebula doesn't read as a flat disc
-    float tilt = uTime * 0.02 + aSeed * 0.3;
-    float ct = cos(tilt);
-    float st = sin(tilt);
-    vec3 tilted = vec3(rotated.x, ct * rotated.y - st * rotated.z, st * rotated.y + ct * rotated.z);
-
-    // Radius pulsation: base radius + frequency + volume + per-particle wobble
-    float wobble = sin(phase) * 0.04 + cos(phase * 1.7) * 0.03;
-    float radius = aRadius * (1.0 + freq * 0.35 + uVolume * 0.15 + wobble);
-
-    // Beat pulse - radial expansion scaled by layer (outer breathes most)
-    radius *= (1.0 + uBeat * 0.45 * (0.4 + aLayer * 0.3));
-
-    // Burst - sharp radial impulse from useBeatEffects
-    radius *= (1.0 + uBurst * 0.7);
-
-    vec3 worldPos = tilted * radius;
-
-    // Camera-shake offset (per-frame jitter injected by useBeatEffects)
-    worldPos.xy += uShake;
-
-    // Mouse repulsion - project mouse to world space, push nearby particles outward
-    vec3 mouseWorld = vec3(uMouse.x * 4.0, uMouse.y * 3.0, 0.0);
-    vec3 toMouse = worldPos - mouseWorld;
-    float mouseDist = length(toMouse);
-    float mouseRadius = 1.6;
-    if (mouseDist < mouseRadius && mouseDist > 0.0001) {
-      float falloff = 1.0 - mouseDist / mouseRadius;
-      // smoothstep-like curve gives a soft edge to the repulsion field
-      float strength = falloff * falloff * (3.0 - 2.0 * falloff);
-      worldPos += normalize(toMouse) * strength * uMouseStrength * 0.9;
-    }
-
-    vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
-    gl_Position = projectionMatrix * mvPos;
-
-    // Point size - perspective + audio + sensitivity driven
-    float audioBoost = 1.0 + freq * 1.6 + uBeat * 0.6;
-    float distFactor = 320.0 / max(0.001, -mvPos.z);
-    gl_PointSize = aSizeBase * distFactor * uPixelRatio * audioBoost * (0.75 + uSensitivity * 0.5);
-
-    // Layer color - pick from 3 palette uniforms and modulate by audio
-    vec3 layerColor;
-    if (aLayer < 0.5) {
-      layerColor = uPaletteLow;
-    } else if (aLayer < 1.5) {
-      layerColor = uPaletteMid;
-    } else {
-      layerColor = uPaletteHigh;
-    }
-
-    float colorBoost = 0.65 + freq * 0.7 + aColorMix * 0.3;
-    vColor = layerColor * colorBoost;
-
-    // Flash adds a uniform white burst on top
-    vColor += vec3(uFlash);
-
-    // Alpha - inner layer more solid, outer more diffuse
-    float layerAlpha = 0.45 + aLayer * 0.2;
-    vAlpha = layerAlpha * (0.6 + freq * 0.6 + uBeat * 0.2);
-  }
-`
-
-const FRAGMENT_SHADER = /* glsl */ `
-  precision highp float;
-
-  varying vec3  vColor;
-  varying float vAlpha;
-
-  void main() {
-    // Soft circular particle - no external texture, computed in-shader
-    vec2 uv = gl_PointCoord - vec2(0.5);
-    float d = length(uv);
-    if (d > 0.5) discard;
-
-    // Radial falloff (smooth glow edge)
-    float edge = 1.0 - d * 2.0;
-    float alpha = edge * edge;
-
-    // Hot core - extra brightness in the centre
-    float core = pow(edge, 5.0);
-
-    vec3 col = vColor + core * 0.55;
-
-    gl_FragColor = vec4(col, alpha * vAlpha);
-  }
-`
