@@ -65,71 +65,6 @@ const ensureWaveBuffers = (size: number): void => {
   }
 }
 
-const drawBars = (ctx: CanvasRenderingContext2D, freq: Uint8Array, dt: number): void => {
-  const w = cssWidth
-  const h = cssHeight
-  const bins = freq.length
-  if (bins === 0) return
-
-  // Pick a target bar count that fits the width responsively
-  const targetBars = Math.max(24, Math.min(128, Math.floor(w / 8)))
-  const step = Math.max(1, Math.floor(bins / targetBars))
-  const barCount = Math.floor(bins / step)
-  ensureBuffers(barCount)
-
-  const sensitivityMul = 0.5 + (props.sensitivity - 1) * 0.5 // 0.5 .. 2.5
-  // Smoothing coefficient — higher = snappier, lower = lazier
-  const k = 1 - Math.pow(0.001, dt)
-
-  // Build smoothed bar values
-  for (let i = 0; i < barCount; i += 1) {
-    let sum = 0
-    for (let j = 0; j < step; j += 1) {
-      sum += freq[i * step + j] as number
-    }
-    const target = (sum / step / 255) * sensitivityMul
-    const cur = smoothedFreq[i] as number
-    smoothedFreq[i] = cur + (target - cur) * k
-  }
-
-  // Background vignette per frame
-  ctx.clearRect(0, 0, w, h)
-
-  const gap = 2
-  const totalGap = gap * (barCount - 1)
-  const barW = Math.max(2, (w - totalGap) / barCount)
-  const maxH = h * 0.85
-
-  for (let i = 0; i < barCount; i += 1) {
-    const v = Math.min(1, smoothedFreq[i] as number)
-    const barH = Math.max(2, v * maxH)
-    const x = i * (barW + gap)
-    const y = h - barH
-
-    // Vertical gradient
-    const grad = ctx.createLinearGradient(0, h, 0, y)
-    grad.addColorStop(0, paletteColor(props.colorMode, 0.0))
-    grad.addColorStop(0.55, paletteColor(props.colorMode, 0.5))
-    grad.addColorStop(1, paletteColor(props.colorMode, 1.0))
-    ctx.fillStyle = grad
-    ctx.shadowColor = paletteGlow(props.colorMode)
-    ctx.shadowBlur = 14
-    ctx.fillRect(x, y, barW, barH)
-
-    // Mirror cap (top reflection)
-    ctx.shadowBlur = 0
-    const capH = Math.min(6, barH * 0.15)
-    const capGrad = ctx.createLinearGradient(0, y - capH, 0, y)
-    capGrad.addColorStop(0, 'rgba(255,255,255,0)')
-    capGrad.addColorStop(1, paletteColor(props.colorMode, 1.0))
-    ctx.fillStyle = capGrad
-    ctx.globalAlpha = 0.85
-    ctx.fillRect(x, y - capH, barW, capH)
-    ctx.globalAlpha = 1
-  }
-  ctx.shadowBlur = 0
-}
-
 const drawCircular = (ctx: CanvasRenderingContext2D, freq: Uint8Array, wave: Uint8Array, dt: number): void => {
   const w = cssWidth
   const h = cssHeight
@@ -256,11 +191,8 @@ const render = (time: number): void => {
   const dt = lastTime === 0 ? 0.016 : Math.min(0.1, (time - lastTime) / 1000)
   lastTime = time
 
-  if (props.mode === 'bars') {
-    drawBars(ctx, props.frequencyData, dt)
-  } else {
-    drawCircular(ctx, props.frequencyData, props.waveformData, dt)
-  }
+  // props.mode 只能是 'nebula' | 'terrain' | 'tunnel'，统一走 drawCircular 渲染
+  drawCircular(ctx, props.frequencyData, props.waveformData, dt)
 
   rafId = requestAnimationFrame(render)
 }
