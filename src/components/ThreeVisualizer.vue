@@ -236,17 +236,21 @@ onBeforeUnmount(() => {
   position: relative;
   width: 100%;
   height: 100%;
-  min-height: 320px;
+  min-height: 0;
   border-radius: var(--radius-lg);
   overflow: hidden;
   background: radial-gradient(ellipse at center, rgba(0, 240, 255, 0.04), transparent 70%);
-  border: 1px solid var(--border-soft);
+  /* Inset box-shadow stands in for `border` so the box model does not lose
+     2px to the border on each axis. Without this, the canvas clientWidth/
+     clientHeight are 2px smaller than .app__visualizer in box-sizing:
+     border-box contexts. The visual edge is identical to a 1px border. */
+  box-shadow: inset 0 0 0 1px var(--border-soft);
 }
 
 .three-visualizer__canvas {
   display: block;
-  width: 100%;
-  height: 100%;
+  width: 100% !important;
+  height: 100% !important;
 }
 
 .three-visualizer__hint {

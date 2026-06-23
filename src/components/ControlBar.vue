@@ -213,14 +213,13 @@ const modeOptions: ModeOpt[] = [
 .progress__time { display: flex; gap: 4px; color: var(--text-muted); }
 .progress__sep { opacity: 0.5; }
 .row--params {
-  display: grid;
-  grid-template-columns: minmax(180px, 1fr) auto auto;
-  gap: var(--gap-5);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-4);
   align-items: end;
 }
-@media (max-width: 720px) {
-  .row--params { grid-template-columns: 1fr; }
-}
+.row--params > .param { flex: 0 0 auto; }
+.row--params > .param:first-child { flex: 1 1 140px; min-width: 120px; }
 .param {
   display: flex;
   flex-direction: column;
