@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import AudioVisualizer from './components/AudioVisualizer.vue'
+import ThreeVisualizer from './components/ThreeVisualizer.vue'
 import SourcePanel, { type SourceTab } from './components/SourcePanel.vue'
 import ControlBar from './components/ControlBar.vue'
 import { useAudioAnalyzer } from './composables/useAudioAnalyzer'
@@ -13,6 +13,8 @@ const {
   frequencyData,
   waveformData,
   volume,
+  beat,
+  beatIntensity,
   sourceType,
   fileName,
   isMicActive,
@@ -27,6 +29,9 @@ const {
 const sensitivity = ref<number>(3)
 const colorMode = ref<ColorMode>('neon')
 const vizMode = ref<'nebula' | 'terrain' | 'tunnel'>('nebula')
+
+const mouseX = ref(0)
+const mouseY = ref(0)
 
 const isActive = computed<boolean>(() => sourceType.value !== 'idle')
 
@@ -114,15 +119,19 @@ onMounted(() => {
     </header>
 
     <main class="app__main">
-      <section class="app__visualizer">
-        <AudioVisualizer
+      <section class="app__visualizer" @mousemove="(e: MouseEvent) => { mouseX = e.offsetX; mouseY = e.offsetY }">
+        <ThreeVisualizer
           :frequency-data="frequencyData"
           :waveform-data="waveformData"
           :volume="volume"
+          :beat="beat"
+          :beat-intensity="beatIntensity"
           :sensitivity="sensitivity"
           :color-mode="colorMode"
           :mode="vizMode"
           :is-active="isActive"
+          :mouse-x="mouseX"
+          :mouse-y="mouseY"
         />
       </section>
 
@@ -349,4 +358,17 @@ onMounted(() => {
 }
 
 .app__footer-sep { opacity: 0.4; }
+</style>
+
+<style>
+/* Fullscreen: hide surrounding UI when ThreeVisualizer is fullscreen */
+.app:has(.three-visualizer:fullscreen) .app__header,
+.app:has(.three-visualizer:fullscreen) .app__sidebar,
+.app:has(.three-visualizer:fullscreen) .app__footer {
+  display: none;
+}
+
+.app:has(.three-visualizer:fullscreen) .app__main {
+  grid-template-columns: 1fr;
+}
 </style>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, onBeforeUnmount, shallowRef } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount, shallowRef } from 'vue'
 import { useThreeScene, type AudioAnalyzerLike } from '../composables/useThreeScene'
 import { createNebula } from './modes/NebulaMode'
 import { createTerrain } from './modes/TerrainMode'
@@ -144,9 +144,33 @@ watch(() => props.isActive, (active) => {
 
 const getCanvas = (): HTMLCanvasElement | null => canvasRef.value
 
-defineExpose({ getCanvas })
+// Fullscreen
+const isFullscreen = ref(false)
+const supportsFullscreen = ref(
+  typeof document !== 'undefined' &&
+  !!document.documentElement.requestFullscreen
+)
+
+const toggleFullscreen = (): void => {
+  const el = getCanvas()
+  if (!el) return
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {})
+  } else {
+    ;(el as HTMLCanvasElement).requestFullscreen().catch(() => {})
+  }
+}
+
+const onFullscreenChange = (): void => {
+  isFullscreen.value = !!document.fullscreenElement
+}
+
+onMounted(() => {
+  document.addEventListener('fullscreenchange', onFullscreenChange)
+})
 
 onBeforeUnmount(() => {
+  document.removeEventListener('fullscreenchange', onFullscreenChange)
   stopLoop()
   disposeCurrentMode()
 })
@@ -159,6 +183,28 @@ onBeforeUnmount(() => {
       <span class="mono-label">awaiting signal</span>
       <p>Upload an audio file or enable the microphone to start.</p>
     </div>
+    <button
+      v-if="supportsFullscreen"
+      class="three-visualizer__fullscreen-btn"
+      :title="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'"
+      @click="toggleFullscreen"
+    >
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline v-if="!isFullscreen" points="15 3 21 3 21 9" />
+        <polyline v-if="!isFullscreen" points="9 21 3 21 3 15" />
+        <line v-if="!isFullscreen" x1="21" y1="3" x2="14" y2="10" />
+        <line v-if="!isFullscreen" x1="3" y1="21" x2="10" y2="14" />
+        <polyline v-if="isFullscreen" points="15 21 21 21 21 15" />
+        <polyline v-if="isFullscreen" points="9 3 3 3 3 9" />
+        <line v-if="isFullscreen" x1="21" y1="21" x2="14" y2="14" />
+        <line v-if="isFullscreen" x1="3" y1="3" x2="10" y2="10" />
+      </svg>
+    </button>
+    <Transition name="fade">
+      <div v-if="isFullscreen" class="three-visualizer__esc-hint">
+        press <kbd>ESC</kbd> to exit
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -201,5 +247,90 @@ onBeforeUnmount(() => {
   line-height: 1.5;
   margin: 0;
   color: var(--text-faint);
+}
+
+/* Fullscreen button */
+.three-visualizer__fullscreen-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 10;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: rgba(10, 12, 22, 0.6);
+  color: var(--text-muted);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background 0.2s, color 0.2s, border-color 0.2s;
+}
+
+.three-visualizer__fullscreen-btn:hover {
+  background: rgba(10, 12, 22, 0.85);
+  color: var(--text-primary);
+  border-color: var(--neon-cyan);
+}
+
+.three-visualizer__fullscreen-btn:active {
+  transform: scale(0.95);
+}
+
+/* Fullscreen layout */
+.three-visualizer:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
+  border: none;
+}
+
+.three-visualizer:fullscreen .three-visualizer__fullscreen-btn {
+  top: 16px;
+  right: 16px;
+}
+
+/* ESC hint */
+.three-visualizer__esc-hint {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-faint);
+  letter-spacing: 0.15em;
+  padding: 6px 14px;
+  border-radius: 6px;
+  background: rgba(10, 12, 22, 0.5);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.three-visualizer__esc-hint kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.06);
+  margin: 0 2px;
+}
+
+/* Transition for ESC hint */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.3s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
 }
 </style>
