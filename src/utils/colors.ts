@@ -3,8 +3,6 @@
    Each palette returns a function (t in [0,1]) -> CSS color
    ============================================================ */
 
-import { Color } from 'three'
-
 export type ColorMode = 'neon' | 'fire' | 'ocean'
 
 export interface RGB {
@@ -86,11 +84,6 @@ export const paletteColorRGB = (mode: ColorMode, t: number): [number, number, nu
   return [last.r / 255, last.g / 255, last.b / 255]
 }
 
-export const paletteThreeColor = (mode: ColorMode, t: number): Color => {
-  const [r, g, b] = paletteColorRGB(mode, t)
-  return new Color(r, g, b)
-}
-
 export const paletteAccent = (mode: ColorMode): string => {
   switch (mode) {
     case 'fire':
@@ -112,17 +105,5 @@ export const paletteGlow = (mode: ColorMode): string => {
     case 'neon':
     default:
       return 'rgba(0, 240, 255, 0.5)'
-  }
-}
-
-export const paletteBackground = (mode: ColorMode): string => {
-  switch (mode) {
-    case 'fire':
-      return 'radial-gradient(circle at 50% 60%, rgba(255, 80, 30, 0.18), transparent 60%)'
-    case 'ocean':
-      return 'radial-gradient(circle at 50% 60%, rgba(0, 120, 180, 0.22), transparent 60%)'
-    case 'neon':
-    default:
-      return 'radial-gradient(circle at 50% 60%, rgba(0, 240, 255, 0.12), transparent 60%)'
   }
 }
