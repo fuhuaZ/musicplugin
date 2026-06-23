@@ -80,8 +80,13 @@ export function createTerrain(
   /* ---- 几何体：PlaneGeometry + 顶点颜色 ---- */
   const geometry = new PlaneGeometry(PLANE_SIZE, PLANE_SIZE, SEGMENTS, SEGMENTS)
   const positionAttr = geometry.attributes.position as BufferAttribute
-  const colorAttr = geometry.attributes.color as BufferAttribute
   const vertexCount = positionAttr.count
+
+  // PlaneGeometry does NOT create a color attribute automatically.
+  // We must create one manually for vertexColors to work.
+  const colorArray = new Float32Array(vertexCount * 3)
+  const colorAttr = new BufferAttribute(colorArray, 3)
+  geometry.setAttribute('color', colorAttr)
 
   // 初始化顶点颜色（默认使用调色板低位颜色，避免首帧白闪）
   for (let i = 0; i < vertexCount; i += 1) {
