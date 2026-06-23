@@ -86,7 +86,7 @@ export function createTerrain(
   // 初始化顶点颜色（默认使用调色板低位颜色，避免首帧白闪）
   for (let i = 0; i < vertexCount; i += 1) {
     const [r, g, b] = paletteColorRGB(colorMode, 0)
-    colorAttr.setXYZ(i * 3, r, g, b)
+    colorAttr.setXYZ(i, r, g, b)
   }
   colorAttr.needsUpdate = true
 

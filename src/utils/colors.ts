@@ -3,6 +3,8 @@
    Each palette returns a function (t in [0,1]) -> CSS color
    ============================================================ */
 
+import { Color } from 'three'
+
 export type ColorMode = 'neon' | 'fire' | 'ocean'
 
 export interface RGB {
@@ -106,4 +108,14 @@ export const paletteGlow = (mode: ColorMode): string => {
     default:
       return 'rgba(0, 240, 255, 0.5)'
   }
+}
+
+/**
+ * Sample a palette at t ∈ [0,1] and return a THREE.Color instance.
+ * Reuses paletteColorRGB so the RGB values stay normalised to [0,1],
+ * which is exactly what the THREE.Color constructor expects.
+ */
+export const paletteThreeColor = (mode: ColorMode, t: number): Color => {
+  const [r, g, b] = paletteColorRGB(mode, t)
+  return new Color(r, g, b)
 }

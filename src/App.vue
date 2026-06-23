@@ -24,7 +24,13 @@ const {
   stopMic,
   togglePlay,
   seek,
+  update,
+  getAnalyser,
 } = useAudioAnalyzer()
+
+// Stable adapter object — update/getAnalyser are stable closures from the
+// composable, so this reference is created once and never re-allocated.
+const audioAnalyzerHandle = { update, getAnalyser }
 
 const sensitivity = ref<number>(3)
 const colorMode = ref<ColorMode>('neon')
@@ -132,6 +138,7 @@ onMounted(() => {
           :is-active="isActive"
           :mouse-x="mouseX"
           :mouse-y="mouseY"
+          :audio-analyzer="audioAnalyzerHandle"
         />
       </section>
 

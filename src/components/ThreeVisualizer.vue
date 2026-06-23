@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onBeforeUnmount, shallowRef } from 'vue'
 import { useThreeScene, type AudioAnalyzerLike } from '../composables/useThreeScene'
+import { useBeatEffects } from '../composables/useBeatEffects'
 import { createNebula } from './modes/NebulaMode'
 import { createTerrain } from './modes/TerrainMode'
 import { createTunnel } from './modes/TunnelMode'
@@ -20,6 +21,8 @@ interface Props {
   isActive: boolean
   mouseX: number
   mouseY: number
+  /** Real audio analyzer instance — drives the RAF data-pull loop */
+  audioAnalyzer: AudioAnalyzerLike
 }
 
 const props = defineProps<Props>()
@@ -39,16 +42,18 @@ watch(() => props.beatIntensity, (v) => { beatIntensityMirror.value = v }, { imm
 watch(() => props.frequencyData, (v) => { frequencyMirror.value = v }, { immediate: true })
 watch(() => props.waveformData, (v) => { waveformMirror.value = v }, { immediate: true })
 
-// Audio analyzer adapter — data flows in via props, no real AnalyserNode needed
-const audioAnalyzer: AudioAnalyzerLike & {
+// Audio analyzer adapter — real update/getAnalyser delegated to the prop so
+// useThreeScene's RAF loop pulls live audio frames; mirror refs feed the mode
+// consumers (TunnelMode et al.) that read reactive state directly.
+const audioAnalyzerAdapter: AudioAnalyzerLike & {
   frequencyData: typeof frequencyMirror
   waveformData: typeof waveformMirror
   volume: typeof volumeMirror
   beat: typeof beatMirror
   beatIntensity: typeof beatIntensityMirror
 } = {
-  update: () => { /* noop: data from props */ },
-  getAnalyser: () => null,
+  update: () => props.audioAnalyzer.update(),
+  getAnalyser: () => props.audioAnalyzer.getAnalyser(),
   frequencyData: frequencyMirror,
   waveformData: waveformMirror,
   volume: volumeMirror,
@@ -56,9 +61,16 @@ const audioAnalyzer: AudioAnalyzerLike & {
   beatIntensity: beatIntensityMirror,
 }
 
+// Beat-driven visual effects (flash / shake / burst) — consumes the mirrored
+// beat refs and decays its reactive state once per update() call.
+const beatEffects = useBeatEffects({
+  beat: beatMirror,
+  beatIntensity: beatIntensityMirror,
+})
+
 const { scene, camera, renderer, startLoop, stopLoop, setRenderCallback } = useThreeScene(
   canvasRef,
-  audioAnalyzer,
+  audioAnalyzerAdapter,
 )
 
 // Mode handles
@@ -81,20 +93,23 @@ const createCurrentMode = (): void => {
 
   switch (props.mode) {
     case 'nebula':
-      nebulaHandle = createNebula(scene, audioAnalyzer)
+      nebulaHandle = createNebula(scene, audioAnalyzerAdapter)
       currentMode = 'nebula'
       break
     case 'terrain':
-      terrainHandle = createTerrain(scene, r, camera, audioAnalyzer)
+      terrainHandle = createTerrain(scene, r, camera, audioAnalyzerAdapter)
       currentMode = 'terrain'
       break
     case 'tunnel':
-      tunnelHandle = createTunnel(scene, camera, audioAnalyzer)
+      tunnelHandle = createTunnel(scene, camera, audioAnalyzerAdapter)
       currentMode = 'tunnel'
       break
   }
 
   setRenderCallback((dt, elapsed) => {
+    // Advance beat-driven effects every frame so decay stays in sync with the
+    // render loop regardless of the active visualization mode.
+    beatEffects.update()
     switch (currentMode) {
       case 'nebula':
         if (nebulaHandle) {
@@ -109,6 +124,14 @@ const createCurrentMode = (): void => {
             dt,
             props.mouseX,
             props.mouseY,
+            {
+              flash: beatEffects.flash.value,
+              shake: {
+                x: beatEffects.shake.value.x,
+                y: beatEffects.shake.value.y,
+              },
+              burst: beatEffects.burst.value,
+            },
           )
         }
         break
