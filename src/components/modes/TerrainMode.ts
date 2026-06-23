@@ -219,7 +219,7 @@ export function createTerrain(
       // 顶点颜色：按归一化高度映射到调色板
       const tNorm = Math.min(1, h / (HEIGHT_SCALE * Math.max(0.001, amplitude)))
       const [r, g, b] = paletteColorRGB(colorMode, tNorm)
-      colorAttr.setXYZ(i * 3, r, g, b)
+    colorAttr.setXYZ(i, r, g, b)
     }
 
     positionAttr.needsUpdate = true
